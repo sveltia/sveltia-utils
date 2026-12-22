@@ -16,10 +16,11 @@ const getBlobRegex = (flags = '') =>
   );
 
 /**
- * A regular expression to match a file path. Chained extensions of tarballs like `archive.tar.gz`
- * are treated as a special case.
+ * A regular expression to split a file name, without directories, into the name and extension.
+ * Chained extensions of tarballs like `archive.tar.gz` are treated as a special case. The pattern
+ * is anchored so it can’t be retried from every position, which would take quadratic time.
  */
-const filePathRegEx = /(?:(.+?)\/)?(([^/]+?)(?:\.((?:[Tt][Aa][Rr]\.)?[a-zA-Z0-9]+))?)$/;
+const fileNameRegEx = /^([^/]+?)(?:\.((?:[Tt][Aa][Rr]\.)?[a-zA-Z0-9]+))?$/;
 
 /**
  * List of MIME types that can be considered as plaintext.
@@ -51,16 +52,15 @@ const isTextFileType = (type) => type.startsWith('text/') || textFileTypes.inclu
  * @see https://www.php.net/manual/en/function.pathinfo.php
  */
 const getPathInfo = (path) => {
-  let end = path.length;
-
-  // Like PHP, ignore trailing slashes, so `foo/bar/` gives `bar` rather than nothing at all. Scan
-  // instead of using `/\/+$/`, which backtracks quadratically over a long run of inner slashes
-  while (path[end - 1] === '/') {
-    end -= 1;
-  }
-
-  const [, dirname, basename = '', filename = '', extension] =
-    path.slice(0, end).match(filePathRegEx) ?? [];
+  // Like PHP, ignore trailing slashes, so `foo/bar/` gives `bar` rather than nothing at all. The
+  // lookbehind avoids retrying from every slash of a long inner run, which takes quadratic time
+  const trimmed = path.replace(/(?<!\/)\/+$/, '');
+  // Don’t use a regular expression to split off the directory, because `.` doesn’t match a line
+  // break, which Git permits in a file name
+  const slashIndex = trimmed.lastIndexOf('/');
+  const dirname = slashIndex > 0 ? trimmed.slice(0, slashIndex) : undefined;
+  const basename = trimmed.slice(slashIndex + 1);
+  const [, filename = '', extension] = basename.match(fileNameRegEx) ?? [];
 
   return { dirname, basename, filename, extension };
 };
@@ -68,6 +68,9 @@ const getPathInfo = (path) => {
 /**
  * Encode the given (partial) file path or file name. Since {@link encodeURIComponent} encodes
  * slashes, we need to split and join.
+ *
+ * `.` and `..` segments are kept as they are, so this doesn’t protect against path traversal. A
+ * caller building a URL or file path from untrusted input has to reject or resolve them itself.
  * @param {string} path Original path.
  * @returns {string} Encoded path.
  */
@@ -76,6 +79,7 @@ const encodeFilePath = (path) => path.split('/').map(encodeURIComponent).join('/
  * Decode the given (partial) file path or file name.
  * @param {string} path Encoded path.
  * @returns {string} Decoded path.
+ * @throws {URIError} If the path contains a malformed escape sequence, like a lone `%`.
  */
 const decodeFilePath = (path) => decodeURIComponent(path);
 

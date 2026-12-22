@@ -250,6 +250,49 @@ describe('Test getPathInfo()', () => {
       extension: undefined,
     });
   });
+
+  test('line breaks are treated like any other character', () => {
+    expect(getPathInfo('dir\nx/sub/file.md')).toEqual({
+      dirname: 'dir\nx/sub',
+      basename: 'file.md',
+      filename: 'file',
+      extension: 'md',
+    });
+    expect(getPathInfo('a/b\r\u2028c/fi\nle.tar.gz')).toEqual({
+      dirname: 'a/b\r\u2028c',
+      basename: 'fi\nle.tar.gz',
+      filename: 'fi\nle',
+      extension: 'tar.gz',
+    });
+    expect(getPathInfo('a\n/b').dirname).toBe('a\n');
+    expect(getPathInfo('file.md\n')).toEqual({
+      dirname: undefined,
+      basename: 'file.md\n',
+      filename: 'file.md\n',
+      extension: undefined,
+    });
+  });
+
+  test('leading and repeated slashes', () => {
+    expect(getPathInfo('/foo').dirname).toBeUndefined();
+    expect(getPathInfo('//foo').dirname).toBe('/');
+    expect(getPathInfo('a//b').dirname).toBe('a/');
+  });
+
+  test('long paths take linear time', () => {
+    const paths = [
+      `\n${'a'.repeat(200_000)}`,
+      `\n${'a/'.repeat(100_000)}a`,
+      `a${'/'.repeat(200_000)}a`,
+      `\n${'.a'.repeat(100_000)}!`,
+    ];
+
+    const start = performance.now();
+
+    paths.forEach((path) => getPathInfo(path));
+    // A quadratic implementation takes tens of seconds
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });
 
 describe('Test getDataURL()', () => {

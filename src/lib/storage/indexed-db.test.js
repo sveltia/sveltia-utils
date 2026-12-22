@@ -1,5 +1,5 @@
 import { IDBKeyRange, indexedDB } from 'fake-indexeddb';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import IndexedDB from './indexed-db.js';
 
 // https://github.com/vitest-dev/vitest/discussions/908
@@ -522,5 +522,129 @@ describe('Error paths', () => {
     } finally {
       /** @type {any} */ (globalThis.indexedDB).open = originalOpen;
     }
+  });
+});
+
+/**
+ * Open a raw connection that, unlike this class, ignores `versionchange`.
+ * @param {string} name Database name.
+ * @returns {Promise<IDBDatabase>} Database.
+ */
+const openRaw = (name) =>
+  new Promise((resolve) => {
+    const request = globalThis.indexedDB.open(name);
+
+    request.onsuccess = () => {
+      resolve(request.result);
+    };
+  });
+
+/**
+ * Let fake-indexeddb process the pending requests. It doesn’t use the timers faked by the tests.
+ */
+const flushRequests = async () => {
+  for (let i = 0; i < 20; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+};
+
+describe('All-or-nothing writes', () => {
+  test('saveEntries() commits nothing if a value can’t be cloned', async () => {
+    const db = new IndexedDB('atomic', 'save');
+
+    await db.set('a', 'old');
+
+    await expect(
+      db.saveEntries([
+        ['a', 'new'],
+        ['b', 2],
+        ['c', () => {}],
+      ]),
+    ).rejects.toMatchObject({ name: 'DataCloneError' });
+
+    expect(await db.entries()).toEqual([['a', 'old']]);
+  });
+
+  test('saveEntries() commits nothing if a key is invalid', async () => {
+    const db = new IndexedDB('atomic', 'save-key');
+
+    await expect(
+      db.saveEntries([
+        ['a', 1],
+        [{}, 2],
+      ]),
+    ).rejects.toMatchObject({ name: 'DataError' });
+
+    expect(await db.keys()).toEqual([]);
+  });
+
+  test('deleteEntries() deletes nothing if a key is invalid', async () => {
+    const db = new IndexedDB('atomic', 'delete');
+
+    await db.set('a', 1);
+    await expect(db.deleteEntries(['a', {}])).rejects.toMatchObject({ name: 'DataError' });
+
+    expect(await db.keys()).toEqual(['a']);
+  });
+});
+
+describe('Multiple connections', () => {
+  test('upgrades while another instance holds a connection, without losing writes', async () => {
+    // Like two tabs open on the same site
+    const first = new IndexedDB('two-tabs', 'account-1');
+
+    await first.set('a', 1);
+
+    const second = new IndexedDB('two-tabs', 'account-2');
+    const [, key] = await Promise.all([first.set('b', 2), second.set('c', 3)]);
+
+    expect(key).toBe('c');
+    // The first connection was closed for the upgrade, and is reopened
+    await first.set('d', 4);
+    expect(await first.keys()).toEqual(['a', 'b', 'd']);
+    expect(await second.keys()).toEqual(['c']);
+  });
+
+  test('gives up if an upgrade stays blocked, and recovers once unblocked', async () => {
+    const name = 'blocked-upgrade';
+
+    await new IndexedDB(name, 'store-1').set('a', 1);
+
+    const blocker = await openRaw(name);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    try {
+      const blocked = new IndexedDB(name, 'store-2').set('b', 2);
+
+      blocked.catch(() => {});
+      await flushRequests();
+
+      // Queued behind the blocked request, so it gets no `blocked` event
+      const queued = new IndexedDB(name, 'store-1').get('a');
+      const results = Promise.allSettled([blocked, queued]);
+
+      await flushRequests();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(await results).toMatchObject([
+        { status: 'rejected', reason: { name: 'TimeoutError' } },
+        { status: 'rejected', reason: { name: 'TimeoutError' } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      blocker.close();
+    }
+
+    const db = new IndexedDB(name, 'store-2');
+
+    await db.set('b', 2);
+    expect(await db.get('b')).toBe(2);
+    expect(await new IndexedDB(name, 'store-1').get('a')).toBe(1);
+    // Another upgrade would be blocked if a connection that succeeded late had been left open
+    await new IndexedDB(name, 'store-3').set('c', 3);
   });
 });

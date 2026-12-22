@@ -1,5 +1,9 @@
 /**
  * Escape the given string so it can be used safely for `new RegExp()`.
+ *
+ * Note that a hyphen is not escaped, because `\-` is a syntax error outside a character class with
+ * the `u` or `v` flag. Don’t interpolate the result inside a character class, like `[…]`, where a
+ * hyphen would denote a range.
  * @param {string} string Original string.
  * @returns {string} Escaped string.
  * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_Expressions#escaping
@@ -43,7 +47,11 @@ const truncate = (input, max, { ellipsis = '…' } = {}) => {
  * @param {string} string Original string, e.g. `/foo/bar/`.
  * @returns {string} Trimmed string, e.g. `foo/bar`.
  */
-const stripSlashes = (string) => string.replace(/^\/+|\/+$/g, '');
+const stripSlashes = (string) =>
+  // The lookbehind lets a match start only at the first slash of a run. Without it, the trailing
+  // part is retried from every slash of a long inner run, which takes quadratic time
+  string.replace(/^\/+|(?<!\/)\/+$/g, '');
+
 /**
  * Lazily-created shared parser. `DOMParser` is stateless across `parseFromString()` calls, so one
  * instance can be reused instead of constructing a new one on every call.
@@ -68,6 +76,10 @@ const stripTags = (string) => {
 
 /**
  * Check if the given string is a URL.
+ *
+ * This only tells whether the string can be parsed as an absolute URL, with **any** scheme,
+ * including `javascript:` and `data:`. It’s not a safety check: don’t use it to decide whether a
+ * string can be used as a link target or fetched. Use {@link isHttpURL} for that.
  * @param {string} string String that might be a URL.
  * @returns {boolean} Result.
  */
@@ -81,10 +93,17 @@ const isURL = (string) => {
 };
 
 /**
+ * Check if the given string is an HTTP or HTTPS URL. Like {@link isURL}, a string containing
+ * whitespace is rejected.
+ * @param {string} string String that might be a URL.
+ * @returns {boolean} Result.
+ */
+const isHttpURL = (string) => isURL(string) && /^https?:$/.test(new URL(string).protocol);
+/**
  * Compare strings for natural sorting.
  * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/localeCompare
  */
 // eslint-disable-next-line prefer-destructuring
 const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
 
-export { compare, escapeRegExp, isURL, stripSlashes, stripTags, truncate };
+export { compare, escapeRegExp, isHttpURL, isURL, stripSlashes, stripTags, truncate };

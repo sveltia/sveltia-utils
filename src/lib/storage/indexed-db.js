@@ -1,6 +1,12 @@
 /* eslint-disable jsdoc/require-jsdoc */
 
 /**
+ * How long to wait for the database to open before giving up, in milliseconds. The time taken by an
+ * upgrade once it has started is not counted.
+ */
+const OPEN_TIMEOUT = 10_000;
+
+/**
  * Implement a wrapper for the IndexedDB API, making it easier to use the client-side database with
  * auto-upgrades and convenient Promise methods.
  */
@@ -64,6 +70,13 @@ export default class IndexedDB {
 
   /**
    * Open the database and create a store if needed.
+   *
+   * Upgrading waits until every other connection to the database is closed. Connections made by
+   * this class close themselves on `versionchange`, but one made by other code may not, in which
+   * case the request is blocked, and so is every later request to open the database, in this and
+   * other tabs. An open request can’t be canceled, so give up waiting after a while rather than
+   * leaving the callers hanging forever, and close the connection if the request succeeds later. A
+   * timer covers the requests queued behind a blocked one, which don’t receive the `blocked` event.
    * @param {number} [version] Database version.
    * @returns {Promise<IDBDatabase>} Database.
    */
@@ -71,7 +84,25 @@ export default class IndexedDB {
     return new Promise((resolve, reject) => {
       const request = globalThis.indexedDB.open(this.#databaseName, version);
 
+      const timer = globalThis.setTimeout(() => {
+        // Nobody will be waiting for the connection anymore, so don’t keep it open
+        request.onsuccess = () => {
+          request.result.close();
+        };
+
+        reject(
+          new DOMException(
+            `Timed out opening the database “${this.#databaseName}”. Another connection may be ` +
+              'blocking an upgrade.',
+            'TimeoutError',
+          ),
+        );
+      }, OPEN_TIMEOUT);
+
       request.onupgradeneeded = () => {
+        // No longer blocked
+        globalThis.clearTimeout(timer);
+
         const database = request.result;
         const storeName = this.#storeName;
 
@@ -87,10 +118,12 @@ export default class IndexedDB {
       };
 
       request.onsuccess = () => {
+        globalThis.clearTimeout(timer);
         resolve(request.result);
       };
 
       request.onerror = () => {
+        globalThis.clearTimeout(timer);
         reject(request.error);
       };
     });
@@ -158,7 +191,9 @@ export default class IndexedDB {
   }
 
   /**
-   * Create a database if not yet initialized, then execute the given function over the store.
+   * Create a database if not yet initialized, then execute the given function over the store. If
+   * the function throws, the transaction is aborted, so none of the writes it has made are
+   * committed.
    * @param {(store: IDBObjectStore) => IDBRequest | void} getRequest Function to be executed.
    * @param {object} [options] Options.
    * @param {IDBTransactionMode} [options.mode] Transaction mode. Default: `readonly`.
@@ -182,7 +217,17 @@ export default class IndexedDB {
     const database = /** @type {IDBDatabase} */ (this.#database);
     const storeName = this.#storeName;
     const transaction = database.transaction(storeName, mode);
-    const request = getRequest(transaction.objectStore(storeName));
+    /** @type {IDBRequest | void} */
+    let request;
+
+    try {
+      request = getRequest(transaction.objectStore(storeName));
+    } catch (error) {
+      // A request method like `put()` throws synchronously for an invalid key or value. The
+      // requests made before it would still be committed unless the transaction is aborted
+      transaction.abort();
+      throw error;
+    }
 
     return new Promise((resolve, reject) => {
       transaction.onerror = () => {

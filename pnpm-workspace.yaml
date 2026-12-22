@@ -17,3 +17,8 @@ auditConfig:
 engineStrict: true
 
 minimumReleaseAge: 1440
+
+# cSpell:ignore domutils htmlparser
+overrides:
+  # `htmlparser2` 9 depends on a `domutils` version with known vulnerabilities
+  postcss-html>htmlparser2: ^12.0.0

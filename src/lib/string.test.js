@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { compare, escapeRegExp, isURL, stripSlashes, stripTags, truncate } from './string.js';
+import {
+  compare,
+  escapeRegExp,
+  isHttpURL,
+  isURL,
+  stripSlashes,
+  stripTags,
+  truncate,
+} from './string.js';
 
 describe('Test escapeRegExp()', () => {
   test('no special characters', () => {
@@ -110,6 +118,19 @@ describe('Test stripSlashes()', () => {
     expect(stripSlashes('/')).toEqual('');
     expect(stripSlashes('///')).toEqual('');
   });
+
+  test('inner slashes are kept', () => {
+    expect(stripSlashes('//a///b//')).toEqual('a///b');
+  });
+
+  test('long run of inner slashes takes linear time', () => {
+    const input = `a${'/'.repeat(200_000)}a`;
+    const start = performance.now();
+
+    expect(stripSlashes(input)).toEqual(input);
+    // A quadratic implementation takes tens of seconds
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });
 
 describe('Test stripTags()', () => {
@@ -163,6 +184,32 @@ describe('Test isURL()', () => {
     expect(isURL('\nhttps://example.com')).toBe(false);
   });
 });
+
+/* eslint-disable no-script-url -- the schemes to be rejected */
+describe('Test isHttpURL()', () => {
+  test('HTTP and HTTPS URLs', () => {
+    expect(isHttpURL('https://example.com')).toBe(true);
+    expect(isHttpURL('http://example.com/path?query=1#hash')).toBe(true);
+    expect(isHttpURL('HTTPS://EXAMPLE.COM')).toBe(true);
+  });
+
+  test('other schemes', () => {
+    expect(isHttpURL('javascript:alert(1)')).toBe(false);
+    expect(isHttpURL('JavaScript:alert(1)')).toBe(false);
+    expect(isHttpURL('data:text/html,<p></p>')).toBe(false);
+    expect(isHttpURL('ftp://files.example.com')).toBe(false);
+    expect(isHttpURL('blob:https://example.com/id')).toBe(false);
+  });
+
+  test('not URLs', () => {
+    expect(isHttpURL('')).toBe(false);
+    expect(isHttpURL('example.com')).toBe(false);
+    expect(isHttpURL('//example.com')).toBe(false);
+    expect(isHttpURL(' https://example.com')).toBe(false);
+  });
+});
+
+/* eslint-enable no-script-url */
 
 describe('Test compare()', () => {
   test('simple', () => {
